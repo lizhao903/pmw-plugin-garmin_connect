@@ -2196,7 +2196,11 @@ function prepareChart(series, opts) {
   });
   if (opts.bands) {
     const w = pointWeights(series, n);
-    metrics.forEach(function (m) { m.bands = segmentBands(m.vals, w, m.def.key); });
+    metrics.forEach(function (m) {
+      m.bands = segmentBands(m.vals, w, m.def.key);
+      // 全程一个区间（不分段），叠加图的区间带和左右轴标注用
+      m.band = bandOf(m.vals, w, 0, n - 1);
+    });
   }
   const br = findBreaks(series, n);
   return { x: xRaw, n: n, axis: opts.axis, metrics: metrics, pauses: br.pauses, stops: br.stops };
@@ -2385,13 +2389,29 @@ function pathFor(prep, vals, sx, sy) {
   return d;
 }
 
-/** 一张图：metrics 里一个（分开）或多个（叠加，各自归一化） */
+/** 轴上几个标注按 y 排开，挨得太近时往两边推，最少隔 gap 像素，且不出绘图区 */
+function spreadLabels(items, gap, top, bottom) {
+  const a = items.slice().sort(function (x, y) { return x.y - y.y; });
+  for (let i = 1; i < a.length; i++) if (a[i].y - a[i - 1].y < gap) a[i].y = a[i - 1].y + gap;
+  if (a.length && a[a.length - 1].y > bottom) {
+    a[a.length - 1].y = bottom;
+    for (let i = a.length - 2; i >= 0; i--) if (a[i + 1].y - a[i].y < gap) a[i].y = a[i + 1].y - gap;
+  }
+  a.forEach(function (it) { it.y = Math.max(top, it.y); });
+  return a;
+}
+
+/** 叠加最多两组：第一组用左轴、第二组用右轴 */
+const OVERLAY_MAX = 2;
+
+/** 一张图：metrics 里一个（分开）或两个（叠加，左右各一条轴） */
 function ChartSvg(props) {
   const prep = props.prep, ms = props.metrics;
   const [ref, cw] = useChartWidth(isNarrow() ? 380 : 760);
   const W = Math.max(240, cw);
   const H = props.narrowHeight && isNarrow() ? props.narrowHeight : props.height;
-  const padL = props.overlay ? 10 : 46, padR = 10, padT = 10, padB = 22;
+  const axisW = isNarrow() ? 44 : 54;
+  const padL = props.overlay ? axisW : 46, padR = props.overlay && ms.length > 1 ? axisW : 10, padT = 10, padB = 22;
   const xs = prep.x.filter(isNum);
   const xmin = xs[0], xmax = xs[xs.length - 1] || 1;
   const sx = function (x) { return padL + ((x - xmin) / ((xmax - xmin) || 1)) * (W - padL - padR); };
@@ -2440,13 +2460,45 @@ function ChartSvg(props) {
     h("defs", null, h("clipPath", { id: clipId }, h("rect", { x: padL, y: padT - 2, width: W - padL - padR, height: H - padT - padB + 4 }))),
     prep.pauses.map(function (b) { return band(b, "gc-pause"); }),
     prep.stops.map(function (b) { return band(b, "gc-stop"); }),
-    // 波动区间：每段一块浅色带（分开显示时画；叠加时太乱不画）
+    // 波动区间：分开显示时每段一块浅色带；叠加时每组画全程区间（横贯的浅色带 + 上下边虚线），和左右轴标注对得上
     !props.overlay && props.showBands && ms[0].bands ? h("g", { clipPath: "url(#" + clipId + ")", pointerEvents: "none" }, ms[0].bands.map(function (b, j) {
       const x0 = sx(prep.x[b.i0]), x1 = sx(prep.x[Math.min(prep.n - 1, b.i1)]);
       const y0 = scales[0](b.lo), y1 = scales[0](b.hi);
       return h("rect", { key: "band" + j, x: x0, width: Math.max(1, x1 - x0), y: Math.min(y0, y1), height: Math.abs(y1 - y0),
         fill: ms[0].def.color, opacity: 0.12 });
     })) : null,
+    props.overlay && props.showBands ? h("g", { clipPath: "url(#" + clipId + ")", pointerEvents: "none" }, ms.map(function (m, j) {
+      const b = m.band;
+      if (!b) return null;
+      const y0 = scales[j](b.lo), y1 = scales[j](b.hi);
+      return h("g", { key: "oband-" + m.def.key },
+        h("rect", { x: padL, width: W - padL - padR, y: Math.min(y0, y1), height: Math.max(1, Math.abs(y1 - y0)), fill: m.def.color, opacity: 0.1 }),
+        [y0, y1].map(function (y, k) {
+          return h("line", { key: k, x1: padL, x2: W - padR, y1: y, y2: y, stroke: m.def.color, strokeWidth: 1, strokeDasharray: "2 3", opacity: 0.7 });
+        }));
+    })) : null,
+    // 叠加：左轴第一组、右轴第二组，各标平均值和区间上下值（颜色同指标）
+    props.overlay ? ms.map(function (m, j) {
+      const left = j === 0;
+      const ax = left ? padL : W - padR;
+      const items = [];
+      if (isNum(m.avg)) items.push({ k: "avg", v: m.avg, y: scales[j](m.avg) });
+      if (props.showBands && m.band) {
+        items.push({ k: "lo", v: m.band.lo, y: scales[j](m.band.lo) });
+        items.push({ k: "hi", v: m.band.hi, y: scales[j](m.band.hi) });
+      }
+      const placed = spreadLabels(items.map(function (it) { return { k: it.k, v: it.v, y: it.y, y0: it.y }; }), 12, padT + 8, H - padB - 2);
+      return h("g", { key: "axis-" + m.def.key, pointerEvents: "none" },
+        h("line", { x1: ax, x2: ax, y1: padT, y2: H - padB, stroke: m.def.color, strokeWidth: 1, opacity: 0.6 }),
+        placed.map(function (it) {
+          const tx = left ? ax - 5 : ax + 5;
+          return h("g", { key: it.k },
+            h("line", { x1: ax, x2: left ? ax - 3 : ax + 3, y1: it.y0, y2: it.y0, stroke: m.def.color, strokeWidth: 1 }),
+            h("text", { x: tx, y: it.y + 4, className: "gc-axis" + (it.k === "avg" ? " gc-avgtext" : ""), textAnchor: left ? "end" : "start", fill: m.def.color },
+              fmtMetric(m.def, it.v)),
+            h("title", null, m.def.label + (it.k === "avg" ? " 平均 " : it.k === "lo" ? (m.def.pace ? " 区间快端 " : " 区间下沿 ") : (m.def.pace ? " 区间慢端 " : " 区间上沿 ")) + fmtMetric(m.def, it.v)));
+        }));
+    }) : null,
     h("line", { x1: padL, x2: W - padR, y1: H - padB, y2: H - padB, className: "gc-grid" }),
     !props.overlay ? [0, 1].map(function (k) {
       const v = ranges[0][k];
@@ -2490,7 +2542,11 @@ function ChartsTab(props) {
   const series = props.series || {};
   const hasDist = seriesHasDistance(series);
   const prefs0 = loadPrefs();
-  const [sel, setSel] = useState(prefs0.sel || ["pace", "hr", "ele"]);
+  // 上次停在叠加时只带回前两组（叠加最多 2 组）
+  const [sel, setSel] = useState(function () {
+    const s0 = prefs0.sel || ["pace", "hr", "ele"];
+    return prefs0.mode === "overlay" ? s0.slice(0, 2) : s0;
+  });
   const [mode, setMode] = useState(prefs0.mode || "split");
   const [axis, setAxis] = useState(props.indoor || !hasDist ? "time" : (prefs0.axis || "distance"));
   // 跑步机匀速场景下 Hampel 去毛刺容易把真实波动当异常抹平，室内默认不清洗
@@ -2514,12 +2570,28 @@ function ChartsTab(props) {
   const avail = prep.metrics.map(function (m) { return m.def.key; });
   const chosen = prep.metrics.filter(function (m) { return sel.indexOf(m.def.key) >= 0; });
   const shown = chosen.length ? chosen : prep.metrics.slice(0, 1);
+  // 叠加时按选择先后取前两组：先选的用左轴，后选的用右轴
+  const overlayMs = sel.map(function (k) { return prep.metrics.filter(function (m) { return m.def.key === k; })[0]; })
+    .filter(Boolean).slice(0, OVERLAY_MAX);
+  const overlayShown = overlayMs.length ? overlayMs : prep.metrics.slice(0, 1);
   const toggle = function (k) {
-    setSel(sel.indexOf(k) >= 0 ? sel.filter(function (x) { return x !== k; }) : sel.concat([k]));
+    if (sel.indexOf(k) >= 0) { setSel(sel.filter(function (x) { return x !== k; })); return; }
+    // 叠加时已有两组再选：替换最早选的那组
+    const cur = sel.filter(function (x) { return avail.indexOf(x) >= 0; });
+    setSel(mode === "overlay" && cur.length >= OVERLAY_MAX ? cur.slice(cur.length - OVERLAY_MAX + 1).concat([k]) : sel.concat([k]));
   };
+  const changeMode = function (v) {
+    // 切到叠加时只留两组，免得指标按钮亮着却没画
+    if (v === "overlay") {
+      const cur = sel.filter(function (x) { return avail.indexOf(x) >= 0; });
+      if (cur.length > OVERLAY_MAX) setSel(cur.slice(0, OVERLAY_MAX));
+    }
+    setMode(v);
+  };
+  const lineup = mode === "overlay" ? overlayShown : shown;
   const pauseTotal = prep.pauses.reduce(function (t, b) { return t + b.dur; }, 0);
   const stopTotal = prep.stops.reduce(function (t, b) { return t + b.dur; }, 0);
-  const fixedTotal = shown.reduce(function (t, m) { return t + m.fixed; }, 0);
+  const fixedTotal = (mode === "overlay" ? overlayShown : shown).reduce(function (t, m) { return t + m.fixed; }, 0);
 
   return h("div", { className: "gc-charts-tab" },
     h("div", { className: "gc-chips", role: "group", "aria-label": "选择指标" },
@@ -2532,7 +2604,7 @@ function ChartsTab(props) {
         }, h("span", { className: "gc-dot", style: { background: m.def.color } }), m.def.label);
       })),
     h("div", { className: "gc-controls" },
-      h(Seg, { label: "显示方式", value: mode, onChange: setMode, options: [["split", "分开"], ["overlay", "叠加"]] }),
+      h(Seg, { label: "显示方式", value: mode, onChange: changeMode, options: [["split", "分开"], ["overlay", "叠加（最多 2 组）"]] }),
       hasDist ? h(Seg, { label: "横轴", value: axis, onChange: setAxis, options: [["distance", "按距离"], ["time", "按时间"]] }) : null,
       h("label", { className: "pmw-plugin-check gc-inline" },
         h("input", { type: "checkbox", checked: clean, onChange: function (e) { setClean(e.target.checked); } }), " 去除异常值"),
@@ -2549,18 +2621,20 @@ function ChartsTab(props) {
     // 读数条：悬停时显示这一点各指标的值
     h("div", { className: "gc-readout", "aria-live": "polite" },
       hover != null
-        ? [h("strong", { key: "x" }, xText(prep.axis, prep.x[hover]))].concat(shown.map(function (m) {
+        ? [h("strong", { key: "x" }, xText(prep.axis, prep.x[hover]))].concat(lineup.map(function (m) {
             return h("span", { key: m.def.key }, h("span", { className: "gc-dot", style: { background: m.def.color } }),
               m.def.label + " " + fmtMetric(m.def, m.vals[hover]) + (m.def.pace ? paceUnitLabel() : " " + m.def.unit));
           }))
         : h("span", { className: "pmw-plugin-hint" }, isNarrow() ? "点图上任意位置看那一点的数值" : "把鼠标移到图上看每个点的数值")),
     mode === "overlay"
       ? h("div", { className: "gc-chart-box" },
-          h("div", { className: "gc-chart-title gc-overlay-avg" }, shown.map(function (m) {
+          h("div", { className: "gc-chart-title gc-overlay-avg" }, overlayShown.map(function (m, j) {
+            const u = m.def.pace ? paceUnitLabel() : " " + m.def.unit;
             return h("span", { key: m.def.key }, h("span", { className: "gc-dot", style: { background: m.def.color } }),
-              m.def.label + " 平均 " + fmtMetric(m.def, m.avg) + (m.def.pace ? paceUnitLabel() : " " + m.def.unit));
-          }), h("small", null, "虚线为平均值，各指标各用各的刻度")),
-          h(ChartSvg, { prep: prep, metrics: shown, overlay: true, height: 300, narrowHeight: 240, hover: hover, setHover: setHover, showRaw: showRaw }))
+              (overlayShown.length > 1 ? (j === 0 ? "左轴 " : "右轴 ") : "") + m.def.label + " 平均 " + fmtMetric(m.def, m.avg) + u +
+              (showBands && m.band ? "，区间 " + bandText(m.def, m.band, u) : "") + (m.def.pace ? "（越靠上越快）" : ""));
+          }), h("small", null, "虚线为平均值" + (showBands ? "，浅色带为全程 80% 时间所在的波动区间" : "") + "；叠加最多 2 组，再选会替换最早选的")),
+          h(ChartSvg, { prep: prep, metrics: overlayShown, overlay: true, height: 300, narrowHeight: 240, hover: hover, setHover: setHover, showBands: showBands, showRaw: showRaw }))
       : shown.map(function (m) {
           return h("div", { className: "gc-chart-box", key: m.def.key },
             h("div", { className: "gc-chart-title" }, h("span", { className: "gc-dot", style: { background: m.def.color } }),
@@ -2575,7 +2649,7 @@ function ChartsTab(props) {
       clean ? h("span", null, "已修正异常点 " + fixedTotal + " 个") : h("span", null, "显示原始数据"),
       showRaw ? h("span", null, h("i", { className: "gc-swatch gc-raw" }), "细灰线为原始数据") : null,
       prep.axis === "distance" && (prep.pauses.length || prep.stops.length) ? h("span", null, "按距离看时暂停是一条竖线，切到按时间看能看到时长") : null),
-    h(MetricTable, { metrics: shown, clean: clean, prep: prep }),
+    h(MetricTable, { metrics: mode === "overlay" ? overlayShown : shown, clean: clean, prep: prep }),
     h(ZonesSection, { zones: props.zones || [], zoneSource: props.zoneSource }));
 }
 
