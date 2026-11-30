@@ -26,6 +26,38 @@
       ],
       "versions": [
         {
+          "version": "0.12.0",
+          "published_at": "2026-11-30T06:57:39Z",
+          "api": ">=2.0.0 <3.0.0",
+          "pmw": ">=0.3.0 <1.0.0",
+          "permissions": [
+            "network:any",
+            "secrets:garmin_connect",
+            "schedule",
+            "agent:run"
+          ],
+          "source": {
+            "type": "github-release",
+            "repository": "lizhao903/pmw-plugin-garmin_connect",
+            "tag": "v0.12.0",
+            "commit": "91694785150a3bca1655dba5be7acc3c4aa7fb96",
+            "assets": {
+              "darwin-arm64": {
+                "url": "https://github.com/lizhao903/pmw-plugin-garmin_connect/releases/download/v0.12.0/garmin_connect-0.12.0-darwin-arm64.tar.gz",
+                "sha256": "50965254bcf315efe511c37148d1ffc6ab1099cdd0a7b04ae4bd6b675448f382"
+              },
+              "linux-amd64": {
+                "url": "https://github.com/lizhao903/pmw-plugin-garmin_connect/releases/download/v0.12.0/garmin_connect-0.12.0-linux-amd64.tar.gz",
+                "sha256": "8dcefb4677112e1bd78a8b12266bacce592072051e5119da048ba6500b201e50"
+              },
+              "windows-amd64": {
+                "url": "https://github.com/lizhao903/pmw-plugin-garmin_connect/releases/download/v0.12.0/garmin_connect-0.12.0-windows-amd64.tar.gz",
+                "sha256": "80e0a07350243f74408d63f7821d045744bd08bb8bda99ac26ffa9fbc9eb061e"
+              }
+            }
+          }
+        },
+        {
           "version": "0.11.2",
           "published_at": "2026-11-26T09:08:46Z",
           "api": ">=2.0.0 <3.0.0",
